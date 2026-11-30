@@ -68,8 +68,81 @@ El dashboard aplica el mismo contrato que la API: recibe 30 features crudas, eje
 `XGBClassifier` cargado). Con una transacción de fraude real del dataset la probabilidad
 fue 99.9983%, y un lote de prueba (1 fraude + 1 normal) detectó correctamente 1 de 2.
 
+### Cambios recientes (2026-11-30)
+
+- La pestaña **Lote (CSV)** ya no rechaza archivos por el límite de 1,000 filas: acepta hasta **500,000 filas**.
+- La tabla muestra una vista previa de las primeras **1,000 filas**, mientras la descarga incluye **todas** las predicciones.
+- Lectura flexible de CSV: separador coma o punto y coma, codificación UTF-8 (con BOM) o Latin-1.
+- Nombres de columna tolerantes a mayúsculas, espacios y BOM (`time`, `v1`, `Amount` funcionan).
+- Mensajes claros si faltan columnas o hay valores no numéricos.
+- Verificado con el dataset completo: 284,807 filas procesadas en ~0.4 s y 478 fraudes detectados.
+
 > Requiere el modelo entrenado localmente. Si no existe, ejecuta `notebooks/03_modeling.ipynb`;
 > `models/*.pkl` está excluido de Git por tamaño y privacidad.
+
+## Arranque conjunto (API + dashboard)
+
+La API y el dashboard son **dos procesos independientes**: la API escucha en el puerto
+`8000` y el dashboard en el `8501`. Se pueden levantar en dos terminales o con un solo
+comando de PowerShell.
+
+**Requisitos:** ejecutar desde la raíz del repo, con `.venv` instalado y
+`models/best_model.pkl` generado.
+
+### Opción 1: dos terminales
+
+Terminal 1 — API:
+
+```powershell
+.\.venv\Scripts\Activate.ps1
+uvicorn src.api.main:app --host 127.0.0.1 --port 8000
+```
+
+Terminal 2 — dashboard:
+
+```powershell
+.\.venv\Scripts\Activate.ps1
+streamlit run src/dashboard/app.py --server.port 8501
+```
+
+### Opción 2: una sola terminal (PowerShell)
+
+```powershell
+Start-Process -FilePath ".\.venv\Scripts\python.exe" `
+  -ArgumentList "-m","uvicorn","src.api.main:app","--host","127.0.0.1","--port","8000"
+
+Start-Process -FilePath ".\.venv\Scripts\python.exe" `
+  -ArgumentList "-m","streamlit","run","src/dashboard/app.py","--server.port","8501"
+```
+
+Ambos procesos quedan en segundo plano y siguen vivos al cerrar la terminal.
+
+### Opción 3: Git Bash / Bash
+
+```bash
+.venv/Scripts/python.exe -m uvicorn src.api.main:app --host 127.0.0.1 --port 8000 &
+.venv/Scripts/python.exe -m streamlit run src/dashboard/app.py --server.port 8501 &
+```
+
+### Verificar que ambos están activos
+
+```powershell
+Invoke-RestMethod http://127.0.0.1:8000/health
+Get-NetTCPConnection -LocalPort 8000,8501 -State Listen
+```
+
+- API / Swagger: http://localhost:8000/docs
+- Salud de la API: http://localhost:8000/health
+- Dashboard: http://localhost:8501
+
+### Detener ambos procesos
+
+```powershell
+Get-NetTCPConnection -LocalPort 8000,8501 -State Listen -ErrorAction SilentlyContinue |
+  ForEach-Object { Stop-Process -Id $_.OwningProcess -Force }
+```
+
+> Si algún puerto está ocupado, cambia el `--port` correspondiente y usa la nueva URL.
 
 ## EDA (`notebooks/01_eda.ipynb`)
 
