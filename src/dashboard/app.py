@@ -25,6 +25,89 @@ if not MODEL_PATH.is_absolute():
 V_COLS = [f"V{i}" for i in range(1, 29)]
 RAW_FEATURES = ["Time"] + V_COLS + ["Amount"]
 
+MAX_BATCH_ROWS = 500_000
+PREVIEW_ROWS = 1_000
+
+
+def read_batch_csv(uploaded) -> pd.DataFrame:
+    """Lee un CSV subido detectando codificación y separador.
+
+    Prueba UTF-8 (con BOM) y Latin-1, y separadores coma, punto y coma o
+    autodetectado. Devuelve el primer resultado con más de una columna.
+
+    Args:
+        uploaded: Archivo subido por Streamlit.
+
+    Returns:
+        DataFrame con los datos crudos del CSV.
+
+    Raises:
+        ValueError: Si ninguna estrategia de lectura funciona.
+    """
+    attempts = [
+        {"encoding": "utf-8-sig"},
+        {"encoding": "utf-8-sig", "sep": ";", "engine": "python"},
+        {"encoding": "utf-8-sig", "sep": None, "engine": "python"},
+        {"encoding": "latin-1"},
+        {"encoding": "latin-1", "sep": ";", "engine": "python"},
+        {"encoding": "latin-1", "sep": None, "engine": "python"},
+    ]
+    fallback = None
+    last_error = None
+    for kwargs in attempts:
+        uploaded.seek(0)
+        try:
+            df = pd.read_csv(uploaded, **kwargs)
+        except Exception as exc:  # noqa: BLE001 - se reporta al usuario
+            last_error = exc
+            continue
+        if df.shape[1] > 1:
+            return df
+        if fallback is None:
+            fallback = df
+    if fallback is not None:
+        return fallback
+    raise ValueError(f"No se pudo leer el CSV: {last_error}")
+
+
+def normalize_batch(df: pd.DataFrame) -> pd.DataFrame:
+    """Normaliza columnas y valida las 30 features crudas del modelo.
+
+    Acepta nombres con espacios, BOM o distinta capitalización (por ejemplo
+    `time`, `v1`, `amount`). Convierte los valores a numérico y falla con un
+    mensaje claro si faltan columnas o hay datos no numéricos.
+
+    Args:
+        df: DataFrame leído desde el CSV.
+
+    Returns:
+        DataFrame con exactamente `RAW_FEATURES` en orden y tipo float.
+
+    Raises:
+        ValueError: Si faltan columnas o hay valores no numéricos.
+    """
+    available = {}
+    for col in df.columns:
+        clean = str(col).strip().lstrip("\ufeff")
+        available[clean.lower()] = clean
+
+    missing = [c for c in RAW_FEATURES if c.lower() not in available]
+    if missing:
+        shown = ", ".join(missing[:10])
+        suffix = "…" if len(missing) > 10 else ""
+        raise ValueError(f"Faltan columnas requeridas: {shown}{suffix}")
+
+    ordered = df[[available[c.lower()] for c in RAW_FEATURES]].copy()
+    ordered.columns = RAW_FEATURES
+    converted = ordered.apply(pd.to_numeric, errors="coerce")
+    invalid = converted.columns[converted.isna().any()].tolist()
+    if invalid:
+        shown = ", ".join(invalid[:10])
+        suffix = "…" if len(invalid) > 10 else ""
+        raise ValueError(f"Hay valores no numéricos o vacíos en: {shown}{suffix}")
+    return converted.astype("float64")
+
+
 
 @st.cache_resource(show_spinner=False)
 def load_model(path: str):
@@ -123,36 +206,47 @@ with tab_individual:
 
 with tab_batch:
     st.subheader("Predicción por lote")
-    st.write("Sube un CSV con las columnas `Time`, `V1`…`V28`, `Amount` (máx. 1000 filas).")
+    st.write(
+        "Sube un CSV con las columnas `Time`, `V1`…`V28`, `Amount` "
+        f"(hasta {MAX_BATCH_ROWS:,} filas). Se aceptan comas o punto y coma como separador, "
+        "y nombres de columna con distinta capitalización."
+    )
     uploaded = st.file_uploader("Archivo CSV", type=["csv"])
 
     if uploaded is not None:
         try:
-            batch_df = pd.read_csv(uploaded)
-        except Exception as exc:  # noqa: BLE001
-            st.error(f"No se pudo leer el CSV: {exc}")
-            st.stop()
-
-        missing = [c for c in RAW_FEATURES if c not in batch_df.columns]
-        if missing:
-            st.error(f"Faltan columnas requeridas: {missing}")
-        elif len(batch_df) > 1000:
-            st.error(f"El lote tiene {len(batch_df)} filas; el máximo es 1000.")
+            batch_df = normalize_batch(read_batch_csv(uploaded))
+        except Exception as exc:  # noqa: BLE001 - se muestra al usuario
+            st.error(str(exc))
         else:
-            with st.spinner("Calculando predicciones…"):
-                results = predict_transactions(model, batch_df[RAW_FEATURES], threshold)
-            fraud_count = int(results["is_fraud"].sum())
-            m1, m2, m3 = st.columns(3)
-            m1.metric("Transacciones", len(results))
-            m2.metric("Fraudes detectados", fraud_count)
-            m3.metric("Tasa de fraude", f"{fraud_count / len(results):.2%}")
-            st.dataframe(results, use_container_width=True)
-            st.download_button(
-                "Descargar resultados (CSV)",
-                data=results.to_csv(index=False).encode("utf-8"),
-                file_name="predicciones_fraude.csv",
-                mime="text/csv",
-            )
+            if len(batch_df) == 0:
+                st.warning("El CSV no contiene filas.")
+            elif len(batch_df) > MAX_BATCH_ROWS:
+                st.error(
+                    f"El lote tiene {len(batch_df):,} filas; el máximo es "
+                    f"{MAX_BATCH_ROWS:,}. Divide el archivo en partes más pequeñas."
+                )
+            else:
+                with st.spinner("Calculando predicciones…"):
+                    results = predict_transactions(model, batch_df, threshold)
+                fraud_count = int(results["is_fraud"].sum())
+                m1, m2, m3 = st.columns(3)
+                m1.metric("Transacciones", len(results))
+                m2.metric("Fraudes detectados", fraud_count)
+                m3.metric("Tasa de fraude", f"{fraud_count / len(results):.2%}")
+
+                st.dataframe(results.head(PREVIEW_ROWS), use_container_width=True)
+                if len(results) > PREVIEW_ROWS:
+                    st.caption(
+                        f"Mostrando las primeras {PREVIEW_ROWS:,} de {len(results):,} filas. "
+                        "El CSV descargable incluye todas las predicciones."
+                    )
+                st.download_button(
+                    "Descargar resultados (CSV)",
+                    data=results.to_csv(index=False).encode("utf-8"),
+                    file_name="predicciones_fraude.csv",
+                    mime="text/csv",
+                )
 
 with tab_info:
     st.subheader("Información del modelo")
