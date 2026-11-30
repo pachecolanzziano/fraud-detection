@@ -58,7 +58,7 @@ Luego abrir `http://localhost:8501`. El dashboard:
 
 - Carga `models/best_model.pkl` (XGBoost + SMOTE, 33 features) y muestra su tipo y contrato de features.
 - Pestaña **Transacción individual**: formulario con `Time`, `V1`…`V28` y `Amount`; devuelve `fraud_probability`, la decisión `is_fraud` y una barra de probabilidad.
-- Pestaña **Lote (CSV)**: sube un CSV con las 30 columnas crudas (máx. 1000 filas), muestra métricas del lote, tabla de resultados y botón de descarga.
+- Pestaña **Lote (CSV)**: sube un CSV con las 30 columnas crudas (hasta 500,000 filas), muestra métricas del lote, una vista previa de las primeras 1,000 filas y un botón de descarga con todas las predicciones. Acepta coma o punto y coma como separador y nombres de columna sin distinguir mayúsculas.
 - Permite ajustar el **umbral de decisión** (por defecto 0.5) desde la barra lateral.
 
 El dashboard aplica el mismo contrato que la API: recibe 30 features crudas, ejecuta
